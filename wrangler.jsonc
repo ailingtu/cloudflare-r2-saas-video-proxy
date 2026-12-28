@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "r2-video-proxy",
+  "main": "src/index.js",
+  "compatibility_date": "2026-01-01",
+  "r2_buckets": [
+    {
+      "binding": "VIDEO_BUCKET",
+      "bucket_name": "replace-with-your-us-r2-bucket-name"
+    }
+  ]
+}
