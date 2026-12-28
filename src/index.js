@@ -4,11 +4,14 @@
  * 设计约束：
  * 1. 不使用 caches.default，不调用 response.clone()，不把大视频读进内存（避免 128MB 内存背压与命中反而变慢）。
  * 2. 原生支持 HEAD 与 Range (206 Partial Content)，适配 TikTok PULL_FROM_URL 与视频元信息探测。
- * 3. 返回 Cache-Control: public, max-age=86400，让上层平台方 O2O Cloudflare 边缘缓存直接接管后续命中。
+ * 3. 成功响应返回 Cache-Control: public, max-age=86400，让上层平台方 O2O 边缘缓存直接接管后续命中；
+ *    404 响应显式返回 Cache-Control: no-store，避免文件尚未上传时误缓存 404。
  *
  * 绑定要求：
  * - R2 存储桶变量名：VIDEO_BUCKET（如在控制台改为其它名字，同步替换下面的 env.VIDEO_BUCKET）
  */
+const NOT_FOUND_HEADERS = { "Cache-Control": "no-store" };
+
 export default {
   async fetch(request, env) {
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -23,14 +26,14 @@ export default {
       return new Response("Bad Request", { status: 400 });
     }
     if (!key) {
-      return new Response("Not Found", { status: 404 });
+      return new Response("Not Found", { status: 404, headers: NOT_FOUND_HEADERS });
     }
 
     // 1. HEAD 请求仅查对象元数据，不打开正文流
     if (request.method === "HEAD") {
       const head = await env.VIDEO_BUCKET.head(key);
       if (!head) {
-        return new Response("Not Found", { status: 404 });
+        return new Response("Not Found", { status: 404, headers: NOT_FOUND_HEADERS });
       }
       const headers = new Headers();
       head.writeHttpMetadata(headers);
@@ -51,7 +54,7 @@ export default {
       rangeHeader ? { range: request.headers } : undefined
     );
     if (!object) {
-      return new Response("Not Found", { status: 404 });
+      return new Response("Not Found", { status: 404, headers: NOT_FOUND_HEADERS });
     }
 
     const headers = new Headers();
@@ -65,7 +68,7 @@ export default {
     headers.set("Cache-Control", "public, max-age=86400");
 
     // 3. 正确返回 206 Partial Content（支持 Range 探测与断点续传）
-    if (rangeHeader && object.range) {
+    if (rangeHeader && object.range && object.size > 0) {
       let start = 0;
       let length = object.size;
       if ("offset" in object.range && object.range.offset !== undefined) {
@@ -75,10 +78,12 @@ export default {
         length = Math.min(object.range.suffix, object.size);
         start = object.size - length;
       }
-      const end = start + length - 1;
-      headers.set("Content-Range", `bytes ${start}-${end}/${object.size}`);
-      headers.set("Content-Length", String(length));
-      return new Response(object.body, { status: 206, headers });
+      if (length > 0) {
+        const end = start + length - 1;
+        headers.set("Content-Range", `bytes ${start}-${end}/${object.size}`);
+        headers.set("Content-Length", String(length));
+        return new Response(object.body, { status: 206, headers });
+      }
     }
 
     headers.set("Content-Length", String(object.size));
